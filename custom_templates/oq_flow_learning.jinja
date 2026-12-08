@@ -232,8 +232,8 @@
   {%- set baseline = (stored if stored > 0 else states('number.openquatt_flow_setpoint') | float(0)) | int -%}
   {{ {
     'baseline': baseline,
-    'steps': oq_steps(states('input_number.oq_flow_min'), states('input_number.oq_flow_max'),
-                      states('input_number.oq_flow_step'), baseline) | from_json,
+    'steps': oq_steps(states('input_number.oq_flow_min') | float(500), states('input_number.oq_flow_max') | float(1100),
+                      states('input_number.oq_flow_step') | float(150), baseline) | from_json,
     'min_blocks': states('input_number.oq_flow_min_blocks') | float(6) | int,
     'block_minutes': states('input_number.oq_flow_block_minutes') | float(90) | int,
     'boundary_kw': states('input_number.oq_flow_class_boundary_kw') | float(3.2),

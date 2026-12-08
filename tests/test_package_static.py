@@ -173,3 +173,9 @@ def test_cycle_restores_baseline_when_switched_off(pkg):
 def test_automations_keep_traces(pkg):
     for auto_id in ("oq_flow_block_cycle", "oq_flow_guard"):
         assert automation(pkg, auto_id).get("trace", {}).get("stored_traces", 5) >= 20
+
+
+def test_set_flow_refuses_below_200(pkg):
+    script = pkg["script"]["oq_flow_set_flow"]
+    assert ">= 200" in str(script), "script must refuse flows below 200 L/h"
+    assert pkg["input_number"]["oq_flow_min"]["min"] >= 200

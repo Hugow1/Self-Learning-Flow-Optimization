@@ -31,7 +31,7 @@ input_boolean:
 input_number:
   oq_flow_min:
     name: "OQ Flow leren - minimum flow"
-    min: 0
+    min: 200
     max: 1500
     step: 50
     unit_of_measurement: "L/h"
@@ -148,7 +148,7 @@ script:
                 entity_id: input_boolean.oq_flow_dry_run
                 state: "off"
               - "{{ restore | default(false) | bool }}"
-          - "{{ (flow | float(-1)) >= 0 and states('number.openquatt_flow_setpoint') | float(-1) != flow | float(-1) }}"
+          - "{{ (flow | float(-1)) >= 200 and states('number.openquatt_flow_setpoint') | float(-1) != flow | float(-1) }}"
         then:
           - action: number.set_value
             target:

@@ -63,3 +63,13 @@ def test_cfg_uses_stored_baseline():
     cfg = render_cfg(dict(BASE_STATES, **{"input_number.oq_flow_baseline": "900.0"}))
     assert cfg["baseline"] == 900
     assert 900 in cfg["steps"]
+
+
+def test_cfg_defaults_when_helpers_missing():
+    # Before the package helpers exist (or while unavailable) the steps must
+    # fall back to safe defaults, never to 0 L/h.
+    cfg = render_cfg({"number.openquatt_flow_setpoint": "1000.0"})
+    assert cfg["steps"] == [500, 650, 800, 950, 1000, 1100]
+    assert min(cfg["steps"]) >= 200
+    assert cfg["min_blocks"] == 6
+    assert cfg["block_minutes"] == 90
