@@ -105,6 +105,57 @@ script:
     sequence:
       - event: oq_flow_stats_reset
 
+  # De ENIGE plek die number.openquatt_flow_setpoint schrijft.
+  oq_flow_set_flow:
+    alias: "OQ Flow leren - flow instellen (intern)"
+    icon: mdi:pump
+    mode: queued
+    fields:
+      flow:
+        description: "Gewenste flow in L/h"
+        required: true
+        selector:
+          number:
+            min: 0
+            max: 1500
+            unit_of_measurement: "L/h"
+      restore:
+        description: "Terugzetten naar de baseline; mag ook in de proefstand"
+        default: false
+        selector:
+          boolean:
+    sequence:
+      - if:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: select.openquatt_flow_control_mode
+                state: "Flow Setpoint"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: oq_flow_wrong_mode
+              title: "OQ Flow leren staat stil"
+              message: >-
+                De OpenQuatt-flowregeling staat op
+                '{{ states('select.openquatt_flow_control_mode') }}'. Flow leren werkt
+                alleen in 'Flow Setpoint' en verandert de flow nu niet.
+          - stop: "Flowregeling staat niet op Flow Setpoint"
+      - if:
+          - condition: or
+            conditions:
+              - condition: state
+                entity_id: input_boolean.oq_flow_dry_run
+                state: "off"
+              - "{{ restore | default(false) | bool }}"
+          - "{{ (flow | float(-1)) >= 0 and states('number.openquatt_flow_setpoint') | float(-1) != flow | float(-1) }}"
+        then:
+          - action: number.set_value
+            target:
+              entity_id: number.openquatt_flow_setpoint
+            data:
+              value: "{{ [0, [1500, flow | float(0) | int] | min] | max }}"
+
 # ---------------------------------------------------------------------------
 # Meetsensoren (tijdgewogen integralen; verschil per blok = gemiddelde)
 # ---------------------------------------------------------------------------
@@ -337,3 +388,364 @@ automation:
       - action: input_boolean.turn_on
         target:
           entity_id: input_boolean.oq_flow_initialized
+
+  - id: oq_flow_block_cycle
+    alias: "OQ Flow leren - blokcyclus"
+    description: >-
+      Sluit een verlopen blok af (score, geldigheid, Welford-update), kiest de
+      volgende flow en start een nieuw blok. Bij modus Uit wordt de baseline
+      teruggezet. Een herstart of modus-wissel maakt het lopende blok ongeldig.
+    mode: queued
+    max: 5
+    trace:
+      stored_traces: 20
+    triggers:
+      - trigger: template
+        id: tick
+        value_template: >-
+          {%- set b = state_attr('sensor.oq_flow_learning_stats', 'block') -%}
+          {{ b is not none and now().timestamp() - (b.start_ts | float(0))
+             >= (states('input_number.oq_flow_block_minutes') | float(90)) * 60 }}
+      - trigger: state
+        id: mode
+        entity_id: input_select.oq_flow_learning_mode
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+      - trigger: homeassistant
+        id: start
+        event: start
+      - trigger: template
+        id: resume
+        value_template: >-
+          {{ has_value('sensor.openquatt_control_mode_label')
+             and not states('sensor.openquatt_control_mode_label').startswith('CM5') }}
+    variables:
+      cfg: >-
+        {%- from 'oq_flow_learning.jinja' import oq_cfg -%}{{ oq_cfg() | from_json }}
+      mode: "{{ states('input_select.oq_flow_learning_mode') }}"
+      stats: "{{ state_attr('sensor.oq_flow_learning_stats', 'stats') or {} }}"
+      block: "{{ state_attr('sensor.oq_flow_learning_stats', 'block') }}"
+      counter: "{{ state_attr('sensor.oq_flow_learning_stats', 'block_counter') | int(0) }}"
+      last_result: "{{ state_attr('sensor.oq_flow_learning_stats', 'last_result') or {} }}"
+      skip: "{{ state_attr('sensor.oq_flow_learning_stats', 'skip') or {} }}"
+      completed_before: "{{ state_attr('sensor.oq_flow_learning_stats', 'completed_classes') or [] }}"
+      now_ts: "{{ now().timestamp() }}"
+      expired: "{{ block is not none and now_ts - (block.start_ts | float(0)) >= cfg.block_minutes * 60 }}"
+    actions:
+      # 1. Modus Uit: lopend blok stoppen en (bij het uitzetten) de baseline terugzetten.
+      - if:
+          - condition: state
+            entity_id: input_select.oq_flow_learning_mode
+            state: "Uit"
+        then:
+          - if: "{{ block is not none }}"
+            then:
+              - event: oq_flow_block_stop
+          - if:
+              - condition: trigger
+                id: mode
+            then:
+              - action: script.oq_flow_set_flow
+                data:
+                  flow: "{{ cfg.baseline }}"
+                  restore: true
+              - action: logbook.log
+                data:
+                  name: "OQ Flow leren"
+                  entity_id: sensor.oq_flow_learning_stats
+                  message: "uitgezet; flow terug naar {{ cfg.baseline }} L/h"
+          - stop: "Modus Uit"
+
+      # 2. Lopend blok afsluiten (verlopen) of afbreken (herstart / modus-wissel).
+      - variables:
+          closing: "{{ trigger.id == 'tick' and expired }}"
+          aborting: "{{ block is not none and trigger.id in ['mode', 'start'] }}"
+          hours: "{{ ((now_ts - block.start_ts | float(0)) / 3600) if closing else 0 }}"
+          e_th: >-
+            {{ (states('sensor.openquatt_heatpump_thermal_energy_cumulative') | float(0) - block.e_th | float(0))
+               if closing and block.e_th is not none and has_value('sensor.openquatt_heatpump_thermal_energy_cumulative')
+               else none }}
+          e_el: >-
+            {{ (states('sensor.openquatt_heating_electrical_energy_cumulative') | float(0) - block.e_el | float(0))
+               if closing and block.e_el is not none and has_value('sensor.openquatt_heating_electrical_energy_cumulative')
+               else none }}
+          t_out: >-
+            {{ ((states('sensor.oq_flow_tout_integral') | float(0) - block.tout_int | float(0)) / hours)
+               if closing and hours > 0 and block.tout_int is not none and has_value('sensor.oq_flow_tout_integral')
+               else none }}
+          t_room: >-
+            {{ ((states('sensor.oq_flow_troom_integral') | float(0) - block.troom_int | float(0)) / hours)
+               if closing and hours > 0 and block.troom_int is not none and has_value('sensor.oq_flow_troom_integral')
+               else none }}
+          flow_avg: >-
+            {{ ((states('sensor.oq_flow_flow_integral') | float(0) - block.flow_int | float(0)) / hours)
+               if closing and hours > 0 and block.flow_int is not none and has_value('sensor.oq_flow_flow_integral')
+               else none }}
+          run_frac: >-
+            {{ ((states('sensor.oq_flow_run_hours') | float(0) - block.run_h | float(0)) / hours)
+               if closing and hours > 0 and block.run_h is not none and has_value('sensor.oq_flow_run_hours')
+               else none }}
+          score: >-
+            {%- from 'oq_flow_learning.jinja' import oq_score -%}
+            {{ (oq_score(e_th, e_el, t_room, t_out, cfg.offset) | from_json) if closing else none }}
+          klasse: >-
+            {%- from 'oq_flow_learning.jinja' import oq_class -%}
+            {%- if closing -%}
+              {{ oq_class(((e_th | float(0)) / hours) if hours > 0 else 0, cfg.boundary_kw) | from_json }}
+            {%- else -%}
+              {{ last_result.get('klasse') or 'laag' }}
+            {%- endif -%}
+          reason: >-
+            {%- from 'oq_flow_learning.jinja' import oq_invalid_reason -%}
+            {%- if aborting -%}{{ 'herstart' if trigger.id == 'start' else 'modus_gewijzigd' }}
+            {%- elif closing -%}{{ oq_invalid_reason(score, run_frac, flow_avg, block.flow, block.get('flags') or {}) | from_json }}
+            {%- endif -%}
+          key: >-
+            {%- from 'oq_flow_learning.jinja' import oq_key -%}
+            {{ (oq_key(klasse, block.flow) | from_json) if closing and not reason else none }}
+          stat: >-
+            {%- from 'oq_flow_learning.jinja' import oq_welford -%}
+            {{ (oq_welford(stats.get(key), score.score) | from_json) if key else none }}
+          new_stats: "{{ dict(stats, **{key: stat}) if key else stats }}"
+          completed: >-
+            {%- from 'oq_flow_learning.jinja' import oq_class_complete -%}
+            {%- set ns = namespace(out=[]) -%}
+            {%- for k in ['laag', 'hoog'] -%}
+              {%- if oq_class_complete(new_stats, k, cfg.steps, cfg.min_blocks) | from_json -%}
+                {%- set ns.out = ns.out + [k] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.out }}
+          result: >-
+            {{ {
+              'flow': block.flow, 'klasse': klasse, 'reden': reason or 'geldig',
+              'score': score.score if score else none, 'cop': score.cop if score else none,
+              't_buiten': (t_out | round(1)) if t_out is not none else none,
+              't_kamer': (t_room | round(2)) if t_room is not none else none,
+              'flow_gemeten': (flow_avg | round(0)) if flow_avg is not none else none,
+              'looptijd': (run_frac | round(2)) if run_frac is not none else none,
+              'warmte_kwh': (e_th | round(3)) if e_th is not none else none,
+              'stroom_kwh': (e_el | round(3)) if e_el is not none else none,
+              'proefstand': block.get('dry_run', false),
+              'eind': now().isoformat()
+            } if (closing or aborting) else none }}
+      - if: "{{ closing or aborting }}"
+        then:
+          - event: oq_flow_block_result
+            event_data:
+              key: "{{ key }}"
+              stat: "{{ stat }}"
+              result: "{{ result }}"
+              completed_classes: "{{ completed }}"
+          - action: logbook.log
+            data:
+              name: "OQ Flow leren"
+              entity_id: sensor.oq_flow_learning_stats
+              message: >-
+                blok {{ block.flow }} L/h ({{ klasse }}):
+                {{ ('score ' ~ score.score ~ ', COP ' ~ score.cop) if score else 'geen score' }}
+                — {{ reason or 'geldig' }}
+          - if: "{{ completed | reject('in', completed_before) | list | length > 0 }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: oq_flow_class_complete
+                  title: "OQ Flow leren: klasse klaar"
+                  message: >-
+                    Elke flowstand heeft nu genoeg blokken in klasse
+                    {{ completed | reject('in', completed_before) | join(', ') }}.
+                    Winnaar: {{ states('sensor.oq_flow_learning_winner') }} L/h
+                    (baseline {{ cfg.baseline }} L/h).
+
+      # 3. Geen nieuw blok als er nog een loopt (tick/resume zonder afsluiting) of bij koelen.
+      - if: "{{ block is not none and not (closing or aborting) }}"
+        then:
+          - stop: "Blok loopt nog"
+      - if: "{{ states('sensor.openquatt_control_mode_label').startswith('CM5') }}"
+        then:
+          - stop: "Koelen: geen nieuw blok tot het weer verwarmt"
+
+      # 4. Nieuw blok starten.
+      - if:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: select.openquatt_flow_control_mode
+                state: "Flow Setpoint"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: oq_flow_wrong_mode
+              title: "OQ Flow leren staat stil"
+              message: >-
+                De OpenQuatt-flowregeling staat op
+                '{{ states('select.openquatt_flow_control_mode') }}'. Flow leren werkt
+                alleen in 'Flow Setpoint'.
+          - stop: "Flowregeling staat niet op Flow Setpoint"
+      - if:
+          - condition: numeric_state
+            entity_id: input_number.oq_flow_baseline
+            below: 1
+        then:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.oq_flow_baseline
+            data:
+              value: "{{ cfg.baseline }}"
+      - variables:
+          next_flow: >-
+            {%- from 'oq_flow_learning.jinja' import oq_next_flow -%}
+            {{ oq_next_flow(new_stats, klasse, cfg.steps, cfg.baseline, cfg.min_blocks, mode,
+                            counter + (1 if (closing or aborting) else 0), skip, now_ts,
+                            range(1000) | random) | from_json }}
+      - action: script.oq_flow_set_flow
+        data:
+          flow: "{{ next_flow }}"
+          restore: false
+      - event: oq_flow_block_start
+        event_data:
+          block:
+            flow: "{{ next_flow }}"
+            klasse: "{{ klasse }}"
+            start_ts: "{{ now().timestamp() }}"
+            e_th: "{{ states('sensor.openquatt_heatpump_thermal_energy_cumulative') | float(none) }}"
+            e_el: "{{ states('sensor.openquatt_heating_electrical_energy_cumulative') | float(none) }}"
+            tout_int: "{{ states('sensor.oq_flow_tout_integral') | float(none) }}"
+            troom_int: "{{ states('sensor.oq_flow_troom_integral') | float(none) }}"
+            flow_int: "{{ states('sensor.oq_flow_flow_integral') | float(none) }}"
+            run_h: "{{ states('sensor.oq_flow_run_hours') | float(none) }}"
+            setpoint: "{{ states('sensor.openquatt_room_setpoint_selected') | float(none) }}"
+            dry_run: "{{ is_state('input_boolean.oq_flow_dry_run', 'on') }}"
+            flags: {}
+
+  - id: oq_flow_guard
+    alias: "OQ Flow leren - bewaking"
+    description: >-
+      Zet direct de baseline-flow terug bij te weinig comfort (alleen als de
+      teststand lager is dan de baseline), een lowflow-fout, koelen of het
+      aanzetten van de proefstand. Markeert het lopende blok als ongeldig.
+    mode: queued
+    max: 10
+    trace:
+      stored_traces: 20
+    triggers:
+      - trigger: template
+        id: comfort
+        value_template: >-
+          {%- set sp = states('sensor.openquatt_room_setpoint_selected') | float(none) -%}
+          {%- set t = states('sensor.openquatt_room_temperature_selected') | float(none) -%}
+          {{ sp is not none and t is not none
+             and t < sp - states('input_number.oq_flow_comfort_margin') | float(0.5) }}
+        for:
+          minutes: 20
+      - trigger: template
+        id: comfort
+        value_template: >-
+          {%- from 'oq_flow_learning.jinja' import oq_parse_comfort -%}
+          {%- set ns = namespace(low=false) -%}
+          {%- for c in oq_parse_comfort(states('input_text.oq_flow_extra_comfort')) | from_json -%}
+            {%- set v = states(c.entity_id) | float(none) -%}
+            {%- if v is not none and v < c.min -%}{%- set ns.low = true -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.low }}
+        for:
+          minutes: 20
+      - trigger: state
+        id: lowflow
+        entity_id: binary_sensor.openquatt_lowflow_fault_active
+        to: "on"
+      - trigger: template
+        id: cooling
+        value_template: "{{ states('sensor.openquatt_control_mode_label').startswith('CM5') }}"
+      - trigger: state
+        id: setpoint
+        entity_id: sensor.openquatt_room_setpoint_selected
+        not_from: [unavailable, unknown]
+        not_to: [unavailable, unknown]
+      - trigger: state
+        id: dryrun
+        entity_id: input_boolean.oq_flow_dry_run
+        to: "on"
+    conditions:
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: input_select.oq_flow_learning_mode
+            state: "Uit"
+    variables:
+      cfg: >-
+        {%- from 'oq_flow_learning.jinja' import oq_cfg -%}{{ oq_cfg() | from_json }}
+      block: "{{ state_attr('sensor.oq_flow_learning_stats', 'block') }}"
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: setpoint
+              - "{{ block is not none }}"
+            sequence:
+              - event: oq_flow_block_flag
+                event_data:
+                  flag: setpoint_gewijzigd
+          - conditions:
+              - condition: trigger
+                id: comfort
+              - "{{ block is not none and block.flow | int(0) < cfg.baseline }}"
+              - >-
+                {{ (now() - states.sensor.openquatt_room_setpoint_selected.last_changed).total_seconds() >= 7200
+                   if states.sensor.openquatt_room_setpoint_selected is not none else true }}
+            sequence:
+              - action: script.oq_flow_set_flow
+                data:
+                  flow: "{{ cfg.baseline }}"
+                  restore: true
+              - event: oq_flow_block_flag
+                event_data:
+                  flag: comfort
+              - event: oq_flow_skip
+                event_data:
+                  flow: "{{ block.flow }}"
+                  until: "{{ now().timestamp() + 3 * 3600 }}"
+              - action: logbook.log
+                data:
+                  name: "OQ Flow leren"
+                  entity_id: sensor.oq_flow_learning_stats
+                  message: "comfort te laag bij {{ block.flow }} L/h; terug naar {{ cfg.baseline }} L/h, stand 3 uur overgeslagen"
+          - conditions:
+              - condition: trigger
+                id: lowflow
+            sequence:
+              - action: script.oq_flow_set_flow
+                data:
+                  flow: "{{ cfg.baseline }}"
+                  restore: true
+              - if: "{{ block is not none }}"
+                then:
+                  - event: oq_flow_block_flag
+                    event_data:
+                      flag: lowflow
+              - action: logbook.log
+                data:
+                  name: "OQ Flow leren"
+                  entity_id: sensor.oq_flow_learning_stats
+                  message: "lowflow-fout; flow terug naar {{ cfg.baseline }} L/h"
+          - conditions:
+              - condition: trigger
+                id: cooling
+            sequence:
+              - action: script.oq_flow_set_flow
+                data:
+                  flow: "{{ cfg.baseline }}"
+                  restore: true
+              - if: "{{ block is not none }}"
+                then:
+                  - event: oq_flow_block_flag
+                    event_data:
+                      flag: koelen
+          - conditions:
+              - condition: trigger
+                id: dryrun
+            sequence:
+              - action: script.oq_flow_set_flow
+                data:
+                  flow: "{{ cfg.baseline }}"
+                  restore: true

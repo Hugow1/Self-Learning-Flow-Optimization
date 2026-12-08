@@ -92,3 +92,84 @@ def test_macro_imports_resolve(text):
         imported |= {n.strip() for n in names.split(",")}
     assert imported, "package should import the macros"
     assert imported <= defined, sorted(imported - defined)
+
+
+# --- Task 4: automations -------------------------------------------------
+
+def automation(pkg, auto_id):
+    found = [a for a in pkg.get("automation", []) if a.get("id") == auto_id]
+    assert found, f"automation {auto_id} missing"
+    return found[0]
+
+
+def has_state_condition(node, entity_id, state):
+    return any(
+        d.get("condition") == "state" and d.get("entity_id") == entity_id and d.get("state") == state
+        for d in walk(node)
+    )
+
+
+def test_single_flow_writer_is_guarded_script(pkg):
+    writers = actions(pkg, "number.set_value")
+    assert len(writers) == 1, "only script.oq_flow_set_flow may write the flow setpoint"
+    script = pkg["script"]["oq_flow_set_flow"]
+    assert writers[0] in list(walk(script))
+    # refuses unless OpenQuatt is in Flow Setpoint mode
+    assert any(
+        d.get("condition") == "not"
+        and has_state_condition(d, "select.openquatt_flow_control_mode", "Flow Setpoint")
+        for d in walk(script)
+    )
+    # dry-run blocks writing unless it is a restore to the baseline
+    assert has_state_condition(script, "input_boolean.oq_flow_dry_run", "off")
+
+
+def test_cycle_refuses_without_flow_setpoint_mode(pkg):
+    cycle = automation(pkg, "oq_flow_block_cycle")
+    assert has_state_condition(cycle, "select.openquatt_flow_control_mode", "Flow Setpoint")
+
+
+def test_cycle_only_sets_flow_via_script(pkg):
+    cycle = automation(pkg, "oq_flow_block_cycle")
+    calls = [d for d in walk(cycle) if d.get("action") == "script.oq_flow_set_flow"]
+    assert calls
+
+
+def trigger_ids(auto):
+    return {t.get("id") for t in auto.get("triggers", [])}
+
+
+def restore_calls(node):
+    return [
+        d for d in walk(node)
+        if d.get("action") == "script.oq_flow_set_flow" and d.get("data", {}).get("restore") is True
+    ]
+
+
+def branch_for(auto, trigger_id):
+    for d in walk(auto):
+        for opt in d.get("choose", []) if isinstance(d.get("choose"), list) else []:
+            conds = opt.get("conditions", [])
+            conds = conds if isinstance(conds, list) else [conds]
+            for c in conds:
+                ids = c.get("id") if isinstance(c, dict) and c.get("condition") == "trigger" else None
+                if ids == trigger_id or (isinstance(ids, list) and trigger_id in ids):
+                    return opt
+    raise AssertionError(f"no choose branch for trigger id {trigger_id}")
+
+
+@pytest.mark.parametrize("trigger_id", ["lowflow", "cooling", "comfort", "dryrun"])
+def test_guard_restores_baseline(pkg, trigger_id):
+    guard = automation(pkg, "oq_flow_guard")
+    assert trigger_id in trigger_ids(guard)
+    assert restore_calls(branch_for(guard, trigger_id)), trigger_id
+
+
+def test_cycle_restores_baseline_when_switched_off(pkg):
+    cycle = automation(pkg, "oq_flow_block_cycle")
+    assert restore_calls(cycle)
+
+
+def test_automations_keep_traces(pkg):
+    for auto_id in ("oq_flow_block_cycle", "oq_flow_guard"):
+        assert automation(pkg, auto_id).get("trace", {}).get("stored_traces", 5) >= 20
