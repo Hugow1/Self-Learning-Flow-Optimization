@@ -58,7 +58,8 @@ The reference removes most of the weather effect: in colder weather the COP drop
 | Invalid reason | When |
 |---|---|
 | `herstart` | HA restarted during the block |
-| `proefstand` | the block ran in dry-run mode (the flow was not really changed) |
+| `proefstand` | the block ran (partly) in dry-run mode (the flow was not really changed) |
+| `bron_weg` | a measurement (room or outside temperature, an energy counter or the flow) became unavailable |
 | `koelen` | the heat pump switched to cooling (CM5) |
 | `lowflow` | the firmware reported a low-flow fault |
 | `setpoint_gewijzigd` | the room setpoint changed during the block |
@@ -69,6 +70,8 @@ The reference removes most of the weather effect: in colder weather the COP drop
 | `modus_gewijzigd` | the mode changed during the block |
 
 Defrosts count: they are part of the real efficiency.
+
+Blocks in `Winnaar toepassen` are never learned from. A setting that fails three times on `flow_afwijking`, `lowflow` or `comfort` (and more often than it succeeded) is treated as **unreachable**: it is no longer chosen and doesn't hold up "class complete". The baseline itself is never marked unreachable.
 
 **Winner.** Per class, the package keeps the number of blocks, the mean and the spread per setting (Welford). A setting only wins when it and the baseline both have at least 6 valid blocks, and its mean is above the baseline's by more than $1.5 \cdot \sqrt{SE_b^2 + SE_k^2}$. Otherwise the baseline stays the winner. When a class is complete (every setting ≥ 6 blocks) you get one notification. That class then runs on its winner and still tests another setting 1 in 4 blocks, so it keeps noticing shifts.
 
@@ -109,9 +112,9 @@ Results are in `sensor.oq_flow_learning_winner` (attributes `tabel_laag`, `tabel
 
 ## 6. Safety and going back
 
-- The package only writes `number.openquatt_flow_setpoint`, through one script. If flow control isn't in `Flow Setpoint` mode it refuses and you get one notification. `Manual PWM`, the cooling flow and other OpenQuatt settings are never touched.
-- **Comfort:** if the room stays more than the margin below the setpoint for 20 minutes while the setting is below the baseline, the baseline goes back immediately, the block doesn't count and that setting is skipped for 3 hours. The same goes for the optional extra rooms. After a setpoint change the comfort guard pauses for 2 hours.
-- **Low-flow fault** or **cooling**: baseline back immediately, block invalid.
+- The package only writes `number.openquatt_flow_setpoint`, through one script. If flow control isn't in `Flow Setpoint` mode it refuses to set a test setting and you get one notification; putting the baseline back always works. As soon as flow control is back on `Flow Setpoint` the cycle continues by itself. Without a known baseline of at least 200 L/h nothing is learned. `Manual PWM`, the cooling flow and other OpenQuatt settings are never touched.
+- **Comfort:** if the room stays more than the margin below the setpoint for 20 minutes while the setting is below the baseline, the baseline goes back immediately, the block doesn't count and that setting is skipped for 3 hours. The same goes for the optional extra rooms. After a setpoint change the comfort guard pauses for 2 hours. While the room is already too cold, no new block starts below the baseline.
+- **Low-flow fault** or **cooling**: baseline back immediately, block invalid. After a low-flow fault that setting is also skipped for 3 hours.
 - **Back to normal:** set the mode to `Uit`. The baseline flow goes back. You can then remove the two files and restart HA.
 
 ## 7. Limitations

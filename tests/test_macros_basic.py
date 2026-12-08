@@ -6,7 +6,8 @@ def test_steps_default(macro):
 
 
 def test_steps_clamped(macro):
-    assert macro("oq_steps", -100, 2000, 500, 1000) == [0, 500, 1000, 1500]
+    # floor 200 L/h (review M3): below that the writer script refuses anyway
+    assert macro("oq_steps", -100, 2000, 500, 1000) == [200, 700, 1000, 1200]
 
 
 def test_steps_swapped(macro):

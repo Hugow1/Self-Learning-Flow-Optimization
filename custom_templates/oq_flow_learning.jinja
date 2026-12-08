@@ -7,15 +7,19 @@
   No dict/list mutation: Home Assistant renders in an immutable sandbox.
 -#}
 
-{#- Clamp a flow (L/h) to the range OpenQuatt accepts. -#}
-{%- macro _clamp(x) -%}{{ [0, [1500, x | float(0) | int] | min] | max }}{%- endmacro -%}
+{#- Clamp a flow (L/h) to 200-1500: below 200 the writer script refuses. -#}
+{%- macro _clamp(x) -%}{{ [200, [1500, x | float(0) | int] | min] | max }}{%- endmacro -%}
 
-{#- Test steps: min, min+step, ... <= max, plus the baseline, sorted and unique. -#}
+{#-
+  Test steps: min, min+step, ... <= max, plus the baseline, sorted and unique.
+  A baseline outside 200-1500 is unknown and left out.
+-#}
 {%- macro oq_steps(lo, hi, step, baseline) -%}
   {%- set a = [_clamp(lo) | int, _clamp(hi) | int] | min -%}
   {%- set b = [_clamp(lo) | int, _clamp(hi) | int] | max -%}
   {%- set s = step | float(0) | int -%}
-  {%- set ns = namespace(out=[a, _clamp(baseline) | int]) -%}
+  {%- set base = baseline | float(0) | int -%}
+  {%- set ns = namespace(out=[a] + ([base] if 200 <= base <= 1500 else [])) -%}
   {%- if s > 0 -%}
     {%- for i in range(0, ((b - a) // s) + 1) -%}
       {%- set ns.out = ns.out + [a + i * s] -%}
@@ -42,8 +46,9 @@
   COP_block = e_th / e_el
   COP_ref   = (T_room + offset + 273.15) / (T_room + offset - T_out)
   score     = COP_block / COP_ref * 100
-  Returns null when an input is missing or e_el < 0.1 kWh, or when the
-  reference lift is too small (T_room + offset <= T_out + 2).
+  Returns null when an input is missing, e_el < 0.1 kWh, e_th <= 0, the
+  COP is implausible (outside 0.5-15), or the reference lift is too small
+  (T_room + offset <= T_out + 2).
 -#}
 {%- macro oq_score(e_th, e_el, t_room, t_out, offset) -%}
   {%- set e_th = e_th | float(none) -%}
@@ -60,7 +65,11 @@
     {%- else -%}
       {%- set cop = e_th / e_el -%}
       {%- set cop_ref = (t_ref + 273.15) / (t_ref - t_out) -%}
+      {%- if e_th <= 0 or cop < 0.5 or cop > 15 -%}
+      null
+      {%- else -%}
       {{ {'cop': cop | round(3), 'cop_ref': cop_ref | round(4), 'score': (cop / cop_ref * 100) | round(2)} | to_json }}
+      {%- endif -%}
     {%- endif -%}
   {%- endif -%}
 {%- endmacro -%}
@@ -77,14 +86,14 @@
 
 {#-
   Why a finished block is not used for learning, or "" when it is valid.
-  flags: {herstart, koelen, lowflow, setpoint_gewijzigd, comfort} booleans.
+  flags: {herstart, proefstand, bron_weg, koelen, lowflow, setpoint_gewijzigd, comfort} booleans.
   Order: the flags above, then no score, run fraction < 0.70,
   measured flow more than 15% off the set flow.
 -#}
 {%- macro oq_invalid_reason(score, run_fraction, flow_avg, flow_set, flags) -%}
   {%- set f = flags or {} -%}
   {%- set ns = namespace(r='') -%}
-  {%- for k in ['herstart', 'proefstand', 'koelen', 'lowflow', 'setpoint_gewijzigd', 'comfort'] -%}
+  {%- for k in ['herstart', 'proefstand', 'bron_weg', 'koelen', 'lowflow', 'setpoint_gewijzigd', 'comfort'] -%}
     {%- if not ns.r and f.get(k) -%}{%- set ns.r = k -%}{%- endif -%}
   {%- endfor -%}
   {%- set flow_set = flow_set | float(0) -%}
@@ -133,11 +142,25 @@
   {{ ns.best | to_json }}
 {%- endmacro -%}
 
-{#- True when every step of a class has at least min_blocks valid blocks. -#}
-{%- macro oq_class_complete(stats, klasse, steps, min_blocks) -%}
+{#-
+  A step is unreachable when it failed for a step-related reason
+  (flow_afwijking, lowflow, comfort) at least 3 times and more often than it
+  gave a valid block. The baseline is never unreachable.
+  fails: {"laag|500": count}.
+-#}
+{%- macro _unreachable(stats, fails, klasse, f, baseline) -%}
+  {%- set k = klasse ~ '|' ~ (f | int) -%}
+  {%- set s = (stats or {}).get(k) -%}
+  {%- set n = (s.n if s else 0) | int(0) -%}
+  {%- set x = (fails or {}).get(k, 0) | int(0) -%}
+  {{ ((f | int) != (baseline | float(0) | int) and x >= 3 and x > n) | to_json }}
+{%- endmacro -%}
+
+{#- True when every reachable step of a class has at least min_blocks valid blocks. -#}
+{%- macro oq_class_complete(stats, klasse, steps, min_blocks, fails=none, baseline=none) -%}
   {%- set stats = stats or {} -%}
   {%- set ns = namespace(ok=(steps | length) > 0) -%}
-  {%- for f in steps -%}
+  {%- for f in steps if not (_unreachable(stats, fails, klasse, f, baseline) | from_json) -%}
     {%- set s = stats.get(klasse ~ '|' ~ (f | int)) -%}
     {%- if not s or (s.n | int(0)) < (min_blocks | int(6)) -%}{%- set ns.ok = false -%}{%- endif -%}
   {%- endfor -%}
@@ -146,36 +169,41 @@
 
 {#-
   Flow for the next block.
-  Uit -> baseline. Winnaar toepassen -> winner.
-  Leren: steps not skipped (skip: {"800": until_ts}); while the class is
-  incomplete, or on every 4th block once it is complete, the step with the
-  lowest n (ties: candidates[rnd % len]); otherwise the winner.
+  Available steps: not skipped (skip: {"800": until_ts}), not unreachable,
+  and, while it is already too cold (cold), not below the baseline.
+  Uit -> baseline. Winnaar toepassen -> the winner if available, else baseline.
+  Leren: while the class is incomplete, or on every 4th block once it is
+  complete, the step with the fewest attempts (valid n + failed attempts;
+  ties: candidates[rnd % len]); otherwise the winner if available.
   Nothing available -> baseline.
 -#}
-{%- macro oq_next_flow(stats, klasse, steps, baseline, min_blocks, mode, block_counter, skip, now_ts, rnd) -%}
+{%- macro oq_next_flow(stats, klasse, steps, baseline, min_blocks, mode, block_counter, skip, now_ts, rnd, fails=none, cold=false) -%}
   {%- set stats = stats or {} -%}
   {%- set skip = skip or {} -%}
+  {%- set fails = fails or {} -%}
   {%- set baseline = baseline | float(0) | int -%}
   {%- set winner = oq_winner(stats, klasse, steps, baseline, min_blocks) | from_json -%}
   {%- set ns = namespace(avail=[], min_n=none, cand=[]) -%}
   {%- for f in steps -%}
     {%- set until = skip.get((f | int) | string) -%}
-    {%- if until is none or (until | float(0)) <= (now_ts | float(0)) -%}
+    {%- if (until is none or (until | float(0)) <= (now_ts | float(0)))
+          and not (_unreachable(stats, fails, klasse, f, baseline) | from_json)
+          and not (cold and (f | int) < baseline) -%}
       {%- set ns.avail = ns.avail + [f | int] -%}
     {%- endif -%}
   {%- endfor -%}
   {%- if mode == 'Uit' -%}
     {%- set result = baseline -%}
   {%- elif mode == 'Winnaar toepassen' -%}
-    {%- set result = winner -%}
+    {%- set result = winner if winner in ns.avail else baseline -%}
   {%- elif not ns.avail -%}
     {%- set result = baseline -%}
-  {%- elif (oq_class_complete(stats, klasse, steps, min_blocks) | from_json) and (block_counter | int(0)) % 4 != 0 -%}
+  {%- elif (oq_class_complete(stats, klasse, steps, min_blocks, fails, baseline) | from_json) and (block_counter | int(0)) % 4 != 0 -%}
     {%- set result = winner if winner in ns.avail else baseline -%}
   {%- else -%}
     {%- for f in ns.avail -%}
       {%- set s = stats.get(klasse ~ '|' ~ f) -%}
-      {%- set n = (s.n if s else 0) | int(0) -%}
+      {%- set n = (s.n if s else 0) | int(0) + fails.get(klasse ~ '|' ~ f, 0) | int(0) -%}
       {%- if ns.min_n is none or n < ns.min_n -%}
         {%- set ns.min_n = n -%}
         {%- set ns.cand = [f] -%}
@@ -220,6 +248,23 @@
     {%- endfor -%}
   {%- endif -%}
   {{ ns.out | to_json }}
+{%- endmacro -%}
+
+{#-
+  True when the room (or an optional extra room) is already too cold:
+  room < setpoint - margin, or an extra sensor below its minimum.
+  Unknown values count as not cold. Reads entity states.
+-#}
+{%- macro oq_comfort_low() -%}
+  {%- set sp = states('sensor.openquatt_room_setpoint_selected') | float(none) -%}
+  {%- set t = states('sensor.openquatt_room_temperature_selected') | float(none) -%}
+  {%- set m = states('input_number.oq_flow_comfort_margin') | float(0.5) -%}
+  {%- set ns = namespace(low=(sp is not none and t is not none and t < sp - m)) -%}
+  {%- for c in oq_parse_comfort(states('input_text.oq_flow_extra_comfort')) | from_json -%}
+    {%- set v = states(c.entity_id) | float(none) -%}
+    {%- if v is not none and v < c.min -%}{%- set ns.low = true -%}{%- endif -%}
+  {%- endfor -%}
+  {{ ns.low | to_json }}
 {%- endmacro -%}
 
 {#-

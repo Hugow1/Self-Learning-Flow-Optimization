@@ -60,7 +60,8 @@ De referentie haalt het grootste deel van het weereffect eruit: bij kouder weer 
 | Reden ongeldig | Wanneer |
 |---|---|
 | `herstart` | HA is tijdens het blok herstart |
-| `proefstand` | het blok liep in de proefstand (de flow is toen niet echt veranderd) |
+| `proefstand` | het blok liep (deels) in de proefstand (de flow is toen niet echt veranderd) |
+| `bron_weg` | een meting (kamer- of buitentemperatuur, een energieteller of de flow) werd onbeschikbaar |
 | `koelen` | de warmtepomp ging koelen (CM5) |
 | `lowflow` | de firmware meldde een te lage flow |
 | `setpoint_gewijzigd` | het kamersetpoint veranderde tijdens het blok |
@@ -71,6 +72,8 @@ De referentie haalt het grootste deel van het weereffect eruit: bij kouder weer 
 | `modus_gewijzigd` | de modus is tijdens het blok veranderd |
 
 Ontdooiingen tellen gewoon mee: die horen bij het echte rendement.
+
+In `Winnaar toepassen` wordt nooit van blokken geleerd. Faalt een stand drie keer op `flow_afwijking`, `lowflow` of `comfort` (en vaker dan dat hij lukte), dan geldt hij als **onhaalbaar**: hij wordt niet meer gekozen en houdt "klasse klaar" niet tegen. De baseline zelf wordt nooit onhaalbaar.
 
 **Winnaar.** Per klasse houdt het pakket per stand het aantal blokken, het gemiddelde en de spreiding bij (Welford). Een stand wint pas als die stand én de baseline allebei minstens 6 geldige blokken hebben, en het gemiddelde hoger ligt dan de baseline plus $1{,}5 \cdot \sqrt{SE_b^2 + SE_k^2}$. Anders blijft de baseline de winnaar. Is een klasse klaar (elke stand ≥ 6 blokken), dan krijg je één melding. Daarna draait die klasse op de winnaar en test het nog 1 op de 4 blokken een andere stand, zodat het verschuivingen blijft zien.
 
@@ -111,9 +114,9 @@ De resultaten staan in `sensor.oq_flow_learning_winner` (attributen `tabel_laag`
 
 ## 6. Veiligheid en terugzetten
 
-- Het pakket schrijft alleen `number.openquatt_flow_setpoint`, via één script. Staat de flowregeling niet op `Flow Setpoint`, dan weigert het en krijg je één melding. `Manual PWM`, de koelflow en andere OpenQuatt-instellingen worden nooit aangeraakt.
-- **Comfort:** zakt de kamer 20 minuten lang meer dan de marge onder het setpoint terwijl de stand lager is dan de baseline, dan gaat de baseline direct terug, telt het blok niet mee en wordt die stand 3 uur overgeslagen. Hetzelfde geldt voor de optionele extra kamers. Na een setpointwijziging pauzeert de comfortbewaking 2 uur.
-- **Lowflow-fout** of **koelen**: baseline direct terug, blok ongeldig.
+- Het pakket schrijft alleen `number.openquatt_flow_setpoint`, via één script. Staat de flowregeling niet op `Flow Setpoint`, dan weigert het een teststand te zetten en krijg je één melding; de baseline terugzetten lukt altijd. Staat de flowregeling weer op `Flow Setpoint`, dan gaat de cyclus vanzelf verder. Zonder bekende baseline van minstens 200 L/h wordt er niets geleerd. `Manual PWM`, de koelflow en andere OpenQuatt-instellingen worden nooit aangeraakt.
+- **Comfort:** zakt de kamer 20 minuten lang meer dan de marge onder het setpoint terwijl de stand lager is dan de baseline, dan gaat de baseline direct terug, telt het blok niet mee en wordt die stand 3 uur overgeslagen. Hetzelfde geldt voor de optionele extra kamers. Na een setpointwijziging pauzeert de comfortbewaking 2 uur. Is het al te koud, dan start er geen nieuw blok onder de baseline.
+- **Lowflow-fout** of **koelen**: baseline direct terug, blok ongeldig. Na een lowflow-fout wordt die stand ook 3 uur overgeslagen.
 - **Terug naar normaal:** zet de modus op `Uit`. De baseline-flow gaat terug. Daarna kun je de twee bestanden weghalen en HA herstarten.
 
 ## 7. Beperkingen
