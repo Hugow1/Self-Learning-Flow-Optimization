@@ -1,0 +1,15 @@
+# OpenQuatt entities the package may use (verified live on OpenQuatt v0.50.0, 2026-12-08)
+number.openquatt_flow_setpoint
+select.openquatt_flow_control_mode
+sensor.openquatt_flow_average_selected
+binary_sensor.openquatt_lowflow_fault_active
+sensor.openquatt_heatpump_thermal_energy_cumulative
+sensor.openquatt_heating_electrical_energy_cumulative
+sensor.openquatt_hp1_outside_temperature
+sensor.openquatt_room_temperature_selected
+sensor.openquatt_hp1_heat_power
+sensor.openquatt_control_mode_label
+sensor.openquatt_hp1_working_mode_label
+binary_sensor.openquatt_hp1_defrost
+sensor.openquatt_room_setpoint_selected
+sensor.openquatt_hp1_compressor_frequency

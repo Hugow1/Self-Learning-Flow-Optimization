@@ -187,3 +187,58 @@
   {%- endif -%}
   {{ result | to_json }}
 {%- endmacro -%}
+
+{#- Dashboard rows for a class: [{flow, n, mean, se, delta vs baseline}]. -#}
+{%- macro oq_table(stats, klasse, steps, baseline) -%}
+  {%- set stats = stats or {} -%}
+  {%- set b = stats.get(klasse ~ '|' ~ (baseline | float(0) | int)) -%}
+  {%- set ns = namespace(rows=[]) -%}
+  {%- for f in steps -%}
+    {%- set s = stats.get(klasse ~ '|' ~ (f | int)) -%}
+    {%- set mean = (s.mean | float(0)) | round(2) if s else none -%}
+    {%- set se_raw = _se(s) -%}
+    {%- set se = (se_raw | float(0)) | round(2) if se_raw != 'none' else none -%}
+    {%- set delta = ((s.mean | float(0)) - (b.mean | float(0))) | round(2) if (s and b) else none -%}
+    {%- set ns.rows = ns.rows + [{'flow': f | int, 'n': (s.n if s else 0) | int(0), 'mean': mean, 'se': se, 'delta': delta}] -%}
+  {%- endfor -%}
+  {{ ns.rows | to_json }}
+{%- endmacro -%}
+
+{#- Parse "sensor.a=18, sensor.b=19.5" into [{entity_id, min}]; malformed parts are skipped. -#}
+{%- macro oq_parse_comfort(text) -%}
+  {%- set ns = namespace(out=[]) -%}
+  {%- if text and text not in ['unknown', 'unavailable'] -%}
+    {%- for part in text.split(',') -%}
+      {%- set kv = part.split('=') -%}
+      {%- if kv | length == 2 -%}
+        {%- set e = kv[0] | trim -%}
+        {%- set m = kv[1] | trim | float(none) -%}
+        {%- if '.' in e and m is not none -%}
+          {%- set ns.out = ns.out + [{'entity_id': e, 'min': m}] -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ ns.out | to_json }}
+{%- endmacro -%}
+
+{#-
+  Current configuration from the package helpers (reads entity states).
+  The baseline falls back to the current OpenQuatt flow setpoint until it
+  is stored on the first switch from Uit to Leren.
+-#}
+{%- macro oq_cfg() -%}
+  {%- set stored = states('input_number.oq_flow_baseline') | float(0) -%}
+  {%- set baseline = (stored if stored > 0 else states('number.openquatt_flow_setpoint') | float(0)) | int -%}
+  {{ {
+    'baseline': baseline,
+    'steps': oq_steps(states('input_number.oq_flow_min'), states('input_number.oq_flow_max'),
+                      states('input_number.oq_flow_step'), baseline) | from_json,
+    'min_blocks': states('input_number.oq_flow_min_blocks') | float(6) | int,
+    'block_minutes': states('input_number.oq_flow_block_minutes') | float(90) | int,
+    'boundary_kw': states('input_number.oq_flow_class_boundary_kw') | float(3.2),
+    'offset': states('input_number.oq_flow_ref_offset') | float(25),
+    'margin': states('input_number.oq_flow_comfort_margin') | float(0.5),
+    'extra_comfort': oq_parse_comfort(states('input_text.oq_flow_extra_comfort')) | from_json,
+  } | to_json }}
+{%- endmacro -%}
