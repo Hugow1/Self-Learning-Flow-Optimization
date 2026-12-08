@@ -1,0 +1,76 @@
+{#-
+  OpenQuatt self-learning flow — pure calculation macros.
+
+  Every macro renders JSON; callers parse it with `| from_json`.
+  The macros never read entity states: the package passes values in,
+  so they can be tested offline (see tests/).
+  No dict/list mutation: Home Assistant renders in an immutable sandbox.
+-#}
+
+{#- Clamp a flow (L/h) to the range OpenQuatt accepts. -#}
+{%- macro _clamp(x) -%}{{ [0, [1500, x | float(0) | int] | min] | max }}{%- endmacro -%}
+
+{#- Test steps: min, min+step, ... <= max, plus the baseline, sorted and unique. -#}
+{%- macro oq_steps(lo, hi, step, baseline) -%}
+  {%- set a = [_clamp(lo) | int, _clamp(hi) | int] | min -%}
+  {%- set b = [_clamp(lo) | int, _clamp(hi) | int] | max -%}
+  {%- set s = step | float(0) | int -%}
+  {%- set ns = namespace(out=[a, _clamp(baseline) | int]) -%}
+  {%- if s > 0 -%}
+    {%- for i in range(0, ((b - a) // s) + 1) -%}
+      {%- set ns.out = ns.out + [a + i * s] -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ ns.out | unique | sort | list | to_json }}
+{%- endmacro -%}
+
+{#- Welford online update. stat: {n, mean, m2} or none. -#}
+{%- macro oq_welford(stat, x) -%}
+  {%- set x = x | float(0) -%}
+  {%- set n0 = (stat.n if stat else 0) | int(0) -%}
+  {%- set mean0 = (stat.mean if stat else 0) | float(0) -%}
+  {%- set m20 = (stat.m2 if stat else 0) | float(0) -%}
+  {%- set n = n0 + 1 -%}
+  {%- set d1 = x - mean0 -%}
+  {%- set mean = mean0 + d1 / n -%}
+  {%- set m2 = m20 + d1 * (x - mean) -%}
+  {{ {'n': n, 'mean': mean | round(4), 'm2': m2 | round(4)} | to_json }}
+{%- endmacro -%}
+
+{#-
+  Block efficiency score.
+  COP_block = e_th / e_el
+  COP_ref   = (T_room + offset + 273.15) / (T_room + offset - T_out)
+  score     = COP_block / COP_ref * 100
+  Returns null when an input is missing or e_el < 0.1 kWh, or when the
+  reference lift is too small (T_room + offset <= T_out + 2).
+-#}
+{%- macro oq_score(e_th, e_el, t_room, t_out, offset) -%}
+  {%- set e_th = e_th | float(none) -%}
+  {%- set e_el = e_el | float(none) -%}
+  {%- set t_room = t_room | float(none) -%}
+  {%- set t_out = t_out | float(none) -%}
+  {%- set offset = offset | float(25) -%}
+  {%- if e_th is none or e_el is none or t_room is none or t_out is none or e_el < 0.1 -%}
+    null
+  {%- else -%}
+    {%- set t_ref = t_room + offset -%}
+    {%- if t_ref <= t_out + 2 -%}
+      null
+    {%- else -%}
+      {%- set cop = e_th / e_el -%}
+      {%- set cop_ref = (t_ref + 273.15) / (t_ref - t_out) -%}
+      {{ {'cop': cop | round(3), 'cop_ref': cop_ref | round(4), 'score': (cop / cop_ref * 100) | round(2)} | to_json }}
+    {%- endif -%}
+  {%- endif -%}
+{%- endmacro -%}
+
+{#- Power class of a block: 'laag' when average heat power <= boundary (kW). -#}
+{%- macro oq_class(avg_heat_kw, boundary_kw) -%}
+  {{ ('laag' if (avg_heat_kw | float(0)) <= (boundary_kw | float(3.2)) else 'hoog') | to_json }}
+{%- endmacro -%}
+
+{#- Stats key for a class and flow, e.g. "laag|800". -#}
+{%- macro oq_key(klasse, flow) -%}
+  {{ (klasse ~ '|' ~ (flow | float(0) | int)) | to_json }}
+{%- endmacro -%}
