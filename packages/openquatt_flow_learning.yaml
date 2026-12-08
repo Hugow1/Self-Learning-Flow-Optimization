@@ -498,7 +498,7 @@ automation:
           reason: >-
             {%- from 'oq_flow_learning.jinja' import oq_invalid_reason -%}
             {%- if aborting -%}{{ 'herstart' if trigger.id == 'start' else 'modus_gewijzigd' }}
-            {%- elif closing -%}{{ oq_invalid_reason(score, run_frac, flow_avg, block.flow, block.get('flags') or {}) | from_json }}
+            {%- elif closing -%}{{ oq_invalid_reason(score, run_frac, flow_avg, block.flow, dict(block.get('flags') or {}, proefstand=block.get('dry_run', false))) | from_json }}
             {%- endif -%}
           key: >-
             {%- from 'oq_flow_learning.jinja' import oq_key -%}

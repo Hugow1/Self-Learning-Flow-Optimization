@@ -121,3 +121,14 @@ def test_next_flow_modes_uit_and_winner(macro):
     stats = {"laag|1000": st(6, 80, 10), "laag|800": st(6, 83, 10)}
     assert nxt(macro, stats=stats, mode="Uit") == 1000
     assert nxt(macro, stats=stats, mode="Winnaar toepassen") == 800
+
+
+def test_invalid_dry_run_block_even_when_flow_matches(macro):
+    # live finding 2026-12-08: a 950 L/h dry-run block measured 954 L/h at setpoint 1000
+    flags = {"proefstand": True}
+    assert macro("oq_invalid_reason", SCORE, 0.9, 954, 950, flags) == "proefstand"
+
+
+def test_invalid_restart_before_dry_run(macro):
+    flags = {"proefstand": True, "herstart": True}
+    assert macro("oq_invalid_reason", SCORE, 0.9, 954, 950, flags) == "herstart"

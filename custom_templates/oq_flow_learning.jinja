@@ -84,7 +84,7 @@
 {%- macro oq_invalid_reason(score, run_fraction, flow_avg, flow_set, flags) -%}
   {%- set f = flags or {} -%}
   {%- set ns = namespace(r='') -%}
-  {%- for k in ['herstart', 'koelen', 'lowflow', 'setpoint_gewijzigd', 'comfort'] -%}
+  {%- for k in ['herstart', 'proefstand', 'koelen', 'lowflow', 'setpoint_gewijzigd', 'comfort'] -%}
     {%- if not ns.r and f.get(k) -%}{%- set ns.r = k -%}{%- endif -%}
   {%- endfor -%}
   {%- set flow_set = flow_set | float(0) -%}

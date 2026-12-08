@@ -179,3 +179,8 @@ def test_set_flow_refuses_below_200(pkg):
     script = pkg["script"]["oq_flow_set_flow"]
     assert ">= 200" in str(script), "script must refuse flows below 200 L/h"
     assert pkg["input_number"]["oq_flow_min"]["min"] >= 200
+
+
+def test_cycle_marks_dry_run_blocks_invalid(text):
+    # the closing reason must pass a proefstand flag for blocks started in dry-run
+    assert re.search(r"oq_invalid_reason\(.*proefstand=block", text), "dry-run blocks must get the proefstand flag"
