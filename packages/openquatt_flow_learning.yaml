@@ -406,6 +406,11 @@ automation:
           {%- set b = state_attr('sensor.oq_flow_learning_stats', 'block') -%}
           {{ b is not none and now().timestamp() - (b.start_ts | float(0))
              >= (states('input_number.oq_flow_block_minutes') | float(90)) * 60 }}
+      # Een template-trigger die bij het (her)laden al waar is, vuurt nooit meer.
+      # Daarom na elke automation-reload één extra tick; een lopend blok blijft dan gewoon lopen.
+      - trigger: event
+        id: tick
+        event_type: automation_reloaded
       - trigger: state
         id: mode
         entity_id: input_select.oq_flow_learning_mode

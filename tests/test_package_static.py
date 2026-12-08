@@ -184,3 +184,11 @@ def test_set_flow_refuses_below_200(pkg):
 def test_cycle_marks_dry_run_blocks_invalid(text):
     # the closing reason must pass a proefstand flag for blocks started in dry-run
     assert re.search(r"oq_invalid_reason\(.*proefstand=block", text), "dry-run blocks must get the proefstand flag"
+
+
+def test_cycle_ticks_after_automation_reload(pkg):
+    # live finding 2026-12-08: a reload right after a block expired left the template
+    # trigger already true, so it never fired and the block stayed open for good
+    cycle = next(a for a in pkg["automation"] if a["id"] == "oq_flow_block_cycle")
+    reload = [t for t in cycle["triggers"] if t.get("event_type") == "automation_reloaded"]
+    assert reload and reload[0].get("id") == "tick"
