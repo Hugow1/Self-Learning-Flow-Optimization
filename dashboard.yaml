@@ -1,34 +1,93 @@
-# OpenQuatt Self-Learning Flow Optimization - Lovelace Dashboard Cards
-# Add these cards via Dashboard -> Edit -> Add Card -> Manual
+# OpenQuatt zelflerende flow - Lovelace-kaart (alleen standaardkaarten)
+# Toevoegen via Dashboard -> Bewerken -> Kaart toevoegen -> Handmatig, en deze YAML plakken.
 
 type: vertical-stack
 cards:
   - type: entities
-    title: OpenQuatt Flow Learning
+    title: Flow leren
     show_header_toggle: false
     entities:
-      - entity: input_boolean.oq_flow_learning_actief
-        name: Actief testen (wisselt verschillende flow rates na iedere defrost of 90m)
-      - entity: sensor.oq_flowlearning_winnaar
-        name: Huidige statistische winnaar
-      - entity: sensor.defrost_eta_ii_kamer_prc
-        name: Lopende cyclus Kamerrendement
-      - entity: number.openquatt_manual_ipwm
-        name: Actieve Manual iPWM
+      - entity: input_select.oq_flow_learning_mode
+        name: Modus
+      - entity: input_boolean.oq_flow_dry_run
+        name: Proefstand (flow niet wijzigen)
+      - entity: number.openquatt_flow_setpoint
+        type: simple-entity
+        name: Flow-setpoint nu (alleen-lezen)
       - entity: sensor.openquatt_flow_average_selected
-        name: Werkelijke flow
+        name: Gemeten flow
+      - entity: sensor.oq_flow_learning_winner
+        name: Winnaar voor verwachte klasse
+      - type: section
+        label: Instellingen
+      - entity: input_number.oq_flow_min
+        name: Minimum
+      - entity: input_number.oq_flow_max
+        name: Maximum
+      - entity: input_number.oq_flow_step
+        name: Stapgrootte
+      - entity: input_number.oq_flow_baseline
+        name: Baseline (0 = bij start vastleggen)
+      - entity: input_number.oq_flow_block_minutes
+        name: Blokduur
+      - entity: input_number.oq_flow_min_blocks
+        name: Minimaal aantal blokken per stand
+      - entity: input_number.oq_flow_comfort_margin
+        name: Comfortmarge
+      - entity: input_number.oq_flow_class_boundary_kw
+        name: Grens laag/hoog vermogen
+      - entity: input_number.oq_flow_ref_offset
+        name: Referentie-offset
+      - entity: input_text.oq_flow_extra_comfort
+        name: Extra comfortsensoren (optioneel)
 
   - type: markdown
-    title: Leer-matrix & Significantie (Kamerrendement)
+    title: Huidig blok
     content: |
+      {%- set b = state_attr('sensor.oq_flow_learning_stats', 'block') -%}
+      {%- set lr = state_attr('sensor.oq_flow_learning_stats', 'last_result') -%}
+      {%- set mins = states('input_number.oq_flow_block_minutes') | float(90) -%}
+      {%- if b %}
+      {%- set gone = ((as_timestamp(now()) - b.start_ts | float(0)) / 60) | round(0) %}
+      **{{ b.flow }} L/h** in klasse **{{ b.klasse }}**{{ ' (proefstand)' if b.dry_run else '' }}
+      — {{ gone | int }} van {{ mins | int }} min
+      {%- if b.flags %} — gemarkeerd: {{ b.flags.keys() | join(', ') }}{% endif %}
+      {%- else %}
+      Geen blok actief (modus {{ states('input_select.oq_flow_learning_mode') }}).
+      {%- endif %}
 
-      | Klasse / iPWM (~Flow) | Cycli (n) | Gem. Score | Std. Fout (SE) |
-      | :--- | :---: | :---: | :---: |
-      | **Hoog (>3,2 kW) — 608 (~435 L/u)** | {{ states('input_number.oq_n_hoog_608') | int(0) }} | **{{ states('input_number.oq_eta_hoog_608') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_hoog_608') }}% |
-      | **Hoog (>3,2 kW) — 555 (~525 L/u)** | {{ states('input_number.oq_n_hoog_555') | int(0) }} | **{{ states('input_number.oq_eta_hoog_555') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_hoog_555') }}% |
-      | **Hoog (>3,2 kW) — 500 (~605 L/u)** | {{ states('input_number.oq_n_hoog_500') | int(0) }} | **{{ states('input_number.oq_eta_hoog_500') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_hoog_500') }}% |
-      | **Laag/Mid (≤3,2 kW) — 608 (~435 L/u)** | {{ states('input_number.oq_n_laag_608') | int(0) }} | **{{ states('input_number.oq_eta_laag_608') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_laag_608') }}% |
-      | **Laag/Mid (≤3,2 kW) — 555 (~525 L/u)** | {{ states('input_number.oq_n_laag_555') | int(0) }} | **{{ states('input_number.oq_eta_laag_555') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_laag_555') }}% |
-      | **Laag/Mid (≤3,2 kW) — 500 (~605 L/u)** | {{ states('input_number.oq_n_laag_500') | int(0) }} | **{{ states('input_number.oq_eta_laag_500') | float(0) | round(2) }}%** | ± {{ state_attr('sensor.oq_flowlearning_winnaar', 'se_laag_500') }}% |
+      Geldige blokken: **{{ states('sensor.oq_flow_learning_stats') | int(0) }}**,
+      blokken totaal: {{ state_attr('sensor.oq_flow_learning_stats', 'block_counter') | int(0) }}
+      {%- if lr %}
 
-      *Starttijd lopende cyclus: {{ states('input_datetime.oq_cyclus_starttijd') }}*
+      Laatste blok: {{ lr.flow }} L/h ({{ lr.klasse }}) —
+      {{ ('score ' ~ lr.score) if lr.score is not none else 'geen score' }} — {{ lr.reden }}
+      {%- endif %}
+
+  - type: markdown
+    title: Resultaten per klasse
+    content: |
+      {%- set w = 'sensor.oq_flow_learning_winner' -%}
+      {%- set base = state_attr(w, 'baseline') -%}
+      {%- for k in ['laag', 'hoog'] %}
+      {%- set winner = state_attr(w, 'winnaar_' ~ k) %}
+
+      **{{ 'Laag vermogen' if k == 'laag' else 'Hoog vermogen' }}** — winnaar {{ winner }} L/h
+
+      | Flow (L/h) | n | Score | ± SE | Δ baseline |
+      |---:|---:|---:|---:|---:|
+      {%- for r in state_attr(w, 'tabel_' ~ k) or [] %}
+      | {{ r.flow }}{{ ' (baseline)' if r.flow == base else '' }}{{ ' 🏆' if r.flow == winner and winner != base else '' }} | {{ r.n }} | {{ r.mean if r.mean is not none else '–' }} | {{ r.se if r.se is not none else '–' }} | {{ r.delta if r.delta is not none else '–' }} |
+      {%- endfor %}
+      {%- endfor %}
+
+      *Score = gemeten COP gedeeld door een theoretische COP bij dezelfde kamer- en buitentemperatuur (×100). Hoger is beter.*
+
+  - type: button
+    name: Leerdata wissen
+    icon: mdi:delete-sweep
+    tap_action:
+      action: perform-action
+      perform_action: script.oq_flow_stats_reset
+      confirmation:
+        text: Alle geleerde blokken wissen?

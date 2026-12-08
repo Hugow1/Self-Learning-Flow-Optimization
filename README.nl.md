@@ -29,46 +29,117 @@ Omdat leidingweerstand, pompcurve en afgifte-oppervlak per woning verschillen, i
 
 ---
 
-## 2. Meetmethode: Zelf-ijkend Kamerrendement (~100%-schaal)
-Om verschillende pompsnelheden eerlijk te vergelijken bij wisselend weer én verschillende compressortoerentallen — zonder handmatige correctiefactoren per woningtype — gebruikt dit model een **zelf-ijkende rendementsindex**:
+## 2. Wat deze versie doet
 
-$$\text{Referentie-COP}_{kamer}(Hz) = \frac{T_{kamer} + 273{,}15}{T_{kamer} - T_{buiten,ODU}} \cdot f_{ODU}$$
+> Dit is een herschrijving van de oorspronkelijke proof-of-concept. Zie [Verschil met de PoC](#8-verschil-met-de-poc) voor wat er anders is en waarom.
 
-$$\text{Kamerrendement} = \frac{\text{COP}_{systeem} / \text{Referentie-COP}_{kamer}(Hz)}{K_{baseline}} \times 100\%$$
+Het pakket test om de beurt een paar **flowstanden in L/h**. Elke stand houdt het een vast **blok** van 90 minuten (instelbaar) vast. Aan het eind van het blok meet het hoe zuinig de warmtepomp die tijd draaide. Na genoeg blokken per stand weet je welke flow in jouw huis het beste werkt.
 
-Waarbij:
-- $T_{kamer}$: de continu gemeten ruimtetemperatuur (geen vast setpoint, zodat opwarmen of zoninstraling eerlijk meeweegt).
-- $T_{buiten,ODU}$: de fysiek gemeten luchttemperatuur bij de buitenunit.
-- $f_{ODU}$: de geijkte efficiëntiefactor van de buitenunit per compressorfrequentie (`30–90 Hz`).
-- $K_{baseline}$: wordt tijdens de eerste geldige cyclus automatisch vastgelegd, zodat de baseline van elk huis (ongeacht radiatoren, VVW of mix) vanzelf op **100,0%** start.
+- De flow gaat via `number.openquatt_flow_setpoint` in de firmwaremodus **`Flow Setpoint`**. De PI-regeling van OpenQuatt houdt de pomp zelf op die flow. Er is dus geen ijking per pomp nodig, en `Manual PWM` wordt nooit gebruikt.
+- Het bereik stel je zelf in: minimum, maximum en stapgrootte in L/h (standaard 500–1100, stap 150). Je huidige flow (de **baseline**) doet altijd mee als stand.
+- Het pakket houdt de resultaten apart bij voor **laag** en **hoog** vermogen (grens standaard 3,2 kW gemiddeld over het blok), want de beste flow kan per vermogen verschillen.
 
-### Waarom deze maatstaf?
-1. **Geen handmatige instellingen per woning:** Of je nu radiatoren, vloerverwarming of een mix hebt, het systeem ijkt zichzelf op de eerste baseline-cyclus.
-2. **Onafhankelijk van weer en toerental:** Zowel schommelingen in $T_{buiten,ODU}$ als het lagere compressorrendement op hoge frequenties (80–90 Hz) worden genormaliseerd.
-3. **Meet de hele keten in één cijfer:** Omdat $T_{aanvoer}$ niet in de referentie zit, verschuift de lat niet mee als een hogere flow $T_{aanvoer}$ doet dalen. Elke nettowinst in warmteoverdracht — minus het extra pompvermogen ($P_{pomp}$) en ontdooiverliezen — wordt direct zichtbaar als een score boven `100%`.
+## 3. De score
 
----
+Per blok:
 
-## 3. Experimenteel Ontwerp & Statistische Validatie (Home Assistant PoC)
-Om vertekening door overgangseffecten en meetruis te voorkomen, gebruikt het leermodel een **cyclus-geblokkeerde online leermethode**:
+$$\text{COP}_{blok} = \frac{\Delta E_{warmte}}{\Delta E_{stroom}}$$
 
-1. **Integratie over volledige cycli (defrost-to-defrost of 90-minuten venster):**
-   - De flow (`manualIpwm`) wordt gedurende een volledige cyclus strikt constant gehouden.
-   - Bij vorst wisselt het model bij de start van elke ontdooicyclus (*defrost*). Bij mild weer (lagere compressorstanden van `30–55 Hz` zonder defrosts) sluit het model na **90 minuten** onafgebroken verwarmen automatisch een meetblok af.
-   - Cycli korter dan `35 min` of langer dan `180 min` worden uitgesloten om opstart- en uitschakelbias te voorkomen.
-2. **Vermogensklassen (Buckets):**
-   - De geleerde statistieken worden gescheiden in twee gemiddelde warmtevraag-regimes: **Laag/Midden ($\le 3{,}2\text{ kW}$)** en **Hoog ($> 3{,}2\text{ kW}$)**.
-3. **Verkenning versus Benutting (Exploration vs. Exploitation):**
-   - Test discrete flow-stappen (bijv. `608 iPWM` $\approx 435\text{ L/u}$, `555 iPWM` $\approx 525\text{ L/u}$, `500 iPWM` $\approx 605\text{ L/u}$).
-4. **Online Variantie & Significantietoets (Welford's Algoritme):**
-   - Houdt per klasse en flow-stap het aantal cycli ($n$), het lopend gemiddelde ($\mu$) en de kwadratensom van afwijkingen ($M_2$) bij.
-   - Standaardfout:
-     $$SE = \sqrt{\frac{M_2}{n(n - 1)}}$$
-   - Een hogere flow-stap wordt pas als winnaar gekozen zodra $n \ge 4$ en het gemiddelde kamerrendement de baseline overtreft met minimaal $1{,}5 \times \sqrt{SE_{baseline}^2 + SE_{kandidaat}^2}$.
+uit de cumulatieve energietellers van de firmware, en
 
----
+$$\text{COP}_{ref} = \frac{T_{kamer} + \text{offset} + 273{,}15}{T_{kamer} + \text{offset} - T_{buiten}}$$
 
-## 4. Installatie (Home Assistant)
-1. **Backend (Package):** Plaats alleen `packages/openquatt_flow_learning.yaml` in je Home Assistant `/config/packages/` map (zorg dat `packages: !include_dir_named packages` in je `configuration.yaml` staat) en herstart Home Assistant.
-2. **Dashboardkaart:** Open je dashboard in Home Assistant → **Bewerken** → **+ Kaart toevoegen** → **Handmatig** en plak de inhoud van `dashboard.yaml` erin. *(Plaats `dashboard.yaml` niet in `/config/packages/`).*
-3. **Nulmeting & Start:** Laat `input_boolean.oq_flow_learning_actief` eerst enkele cycli uit staan om de automatische nulmeting (`100,0%`) vast te leggen en schakel hem daarna in om automatisch te testen.
+met de tijdgewogen gemiddelde kamer- en buitentemperatuur over het blok (offset standaard 25 K).
+
+$$\text{score} = \frac{\text{COP}_{blok}}{\text{COP}_{ref}} \times 100$$
+
+De referentie haalt het grootste deel van het weereffect eruit: bij kouder weer daalt de COP vanzelf, en de referentie daalt mee. Een hogere score is zuiniger. De score is geen percentage van een "ideale" warmtepomp; vergelijk alleen scores van dezelfde installatie met elkaar.
+
+**Wanneer telt een blok mee?** Alleen als alles klopt:
+
+| Reden ongeldig | Wanneer |
+|---|---|
+| `herstart` | HA is tijdens het blok herstart |
+| `proefstand` | het blok liep in de proefstand (de flow is toen niet echt veranderd) |
+| `koelen` | de warmtepomp ging koelen (CM5) |
+| `lowflow` | de firmware meldde een te lage flow |
+| `setpoint_gewijzigd` | het kamersetpoint veranderde tijdens het blok |
+| `comfort` | het werd te koud (zie Veiligheid) |
+| `te_weinig_energie` | minder dan 0,1 kWh stroom of geen bruikbare meting |
+| `te_kort_gedraaid` | de warmtepomp verwarmde minder dan 70% van het blok |
+| `flow_afwijking` | de gemeten flow week gemiddeld meer dan 15% af van de stand |
+| `modus_gewijzigd` | de modus is tijdens het blok veranderd |
+
+Ontdooiingen tellen gewoon mee: die horen bij het echte rendement.
+
+**Winnaar.** Per klasse houdt het pakket per stand het aantal blokken, het gemiddelde en de spreiding bij (Welford). Een stand wint pas als die stand én de baseline allebei minstens 6 geldige blokken hebben, en het gemiddelde hoger ligt dan de baseline plus $1{,}5 \cdot \sqrt{SE_b^2 + SE_k^2}$. Anders blijft de baseline de winnaar. Is een klasse klaar (elke stand ≥ 6 blokken), dan krijg je één melding. Daarna draait die klasse op de winnaar en test het nog 1 op de 4 blokken een andere stand, zodat het verschuivingen blijft zien.
+
+## 4. Installatie
+
+1. Zorg dat packages aan staan in `configuration.yaml`:
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+2. Kopieer `packages/openquatt_flow_learning.yaml` naar `/config/packages/` en `custom_templates/oq_flow_learning.jinja` naar `/config/custom_templates/`.
+3. Controleer de configuratie en **herstart** Home Assistant (de `integration`-sensoren hebben een herstart nodig).
+4. Voeg de kaart toe: Dashboard → **Bewerken** → **Kaart toevoegen** → **Handmatig**, en plak `dashboard.yaml`. Alleen standaardkaarten.
+5. Na de eerste start staat alles op **`Uit`** en staat de **proefstand** aan. Zet `select.openquatt_flow_control_mode` op `Flow Setpoint` als dat nog niet zo is.
+6. Zet de modus op `Leren` om de keten te testen in de proefstand: je ziet blokken starten en eindigen in het logboek, maar de flow verandert niet en er wordt niets geleerd. Werkt dat, zet dan de proefstand uit.
+
+![Dashboard](dashboard.png)
+
+Getest op OpenQuatt v0.50.0 en Home Assistant 2026.11. Gebruikte firmware-entiteiten staan in `tests/openquatt_entities.txt`.
+
+## 5. Bediening en instellingen
+
+| Entiteit | Standaard | Betekenis |
+|---|---|---|
+| `input_select.oq_flow_learning_mode` | `Uit` | `Uit`: baseline terug, niets doen. `Leren`: standen testen. `Winnaar toepassen`: de winnaar van de verwachte klasse vasthouden, niets nieuws leren, wel bewaken. |
+| `input_boolean.oq_flow_dry_run` | aan | Proefstand: de cyclus draait, maar de flow wordt niet gewijzigd en blokken tellen niet mee. |
+| `input_number.oq_flow_min` / `_max` / `_step` | 500 / 1100 / 150 L/h | Het bereik van de standen. Minimaal 200 L/h. |
+| `input_number.oq_flow_baseline` | 0 | Je normale flow. Bij 0 neemt het pakket bij de eerste keer `Leren` de huidige `number.openquatt_flow_setpoint` over. |
+| `input_number.oq_flow_block_minutes` | 90 min | Duur van één blok. |
+| `input_number.oq_flow_min_blocks` | 6 | Geldige blokken per stand voordat een winnaar mag worden gekozen. |
+| `input_number.oq_flow_comfort_margin` | 0,5 K | Hoeveel de kamer onder het setpoint mag zakken. |
+| `input_number.oq_flow_class_boundary_kw` | 3,2 kW | Grens tussen laag en hoog vermogen. |
+| `input_number.oq_flow_ref_offset` | 25 K | Offset in de referentie-COP. |
+| `input_text.oq_flow_extra_comfort` | leeg | Optioneel: extra kamers bewaken, bijvoorbeeld `sensor.slaapkamer_temperatuur=18, sensor.badkamer_temperatuur=19`. |
+| `script.oq_flow_stats_reset` | — | Wist alle leerdata. |
+
+De resultaten staan in `sensor.oq_flow_learning_winner` (attributen `tabel_laag`, `tabel_hoog`, `winnaar_laag`, `winnaar_hoog`) en de ruwe data in `sensor.oq_flow_learning_stats`. Leerdata blijft bewaard na een herstart, en omdat de sleutels de flow in L/h zijn, blijft oude data geldig als je het bereik verandert.
+
+## 6. Veiligheid en terugzetten
+
+- Het pakket schrijft alleen `number.openquatt_flow_setpoint`, via één script. Staat de flowregeling niet op `Flow Setpoint`, dan weigert het en krijg je één melding. `Manual PWM`, de koelflow en andere OpenQuatt-instellingen worden nooit aangeraakt.
+- **Comfort:** zakt de kamer 20 minuten lang meer dan de marge onder het setpoint terwijl de stand lager is dan de baseline, dan gaat de baseline direct terug, telt het blok niet mee en wordt die stand 3 uur overgeslagen. Hetzelfde geldt voor de optionele extra kamers. Na een setpointwijziging pauzeert de comfortbewaking 2 uur.
+- **Lowflow-fout** of **koelen**: baseline direct terug, blok ongeldig.
+- **Terug naar normaal:** zet de modus op `Uit`. De baseline-flow gaat terug. Daarna kun je de twee bestanden weghalen en HA herstarten.
+
+## 7. Beperkingen
+
+- Alleen de stroom die OpenQuatt zelf meet telt mee. Een **aparte verdeler- of vloerverwarmingspomp** wordt niet gemeten; als die harder moet werken bij een lagere primaire flow, zie je dat niet in de score.
+- **Weersruis:** de referentie-COP haalt het grootste deel weg, maar wind, zon en vocht blijven ruis. Daarom zijn er meerdere blokken per stand nodig.
+- **Tijd:** met 6 standen × 2 klassen × 6 blokken × 1,5 uur is dat ruim 100 uur geldige verwarming, in de winter ongeveer **1–2 weken**.
+- Bij heel weinig warmtevraag (lange uit-tijden) worden veel blokken `te_kort_gedraaid`.
+
+## 8. Verschil met de PoC
+
+Deze versie vervangt het pakket volledig. Bestaande entiteiten van de PoC (zoals `input_boolean.oq_flow_learning_actief` en de `input_number.oq_n_*`/`oq_eta_*`-helpers) bestaan niet meer. Waarom:
+
+1. De PoC rekende de warmte uit via een iPWM→flow-ijking van één specifieke pomp. Bij een andere pomp klopt die niet (bij ons gaf iPWM 50 een flow van 0). Nu meet het pakket met de energietellers van de firmware.
+2. De teststanden waren iPWM-waarden voor die ene pomp. Nu zijn het L/h-standen die je zelf instelt.
+3. De 90-minutentrigger gebruikte het ESPHome-domein `text_sensor.`, dat in Home Assistant niet bestaat, en ging dus nooit af.
+4. De PoC zette `Manual PWM` aan en nooit meer terug. Nu blijft de flowregeling op `Flow Setpoint` en gaat bij `Uit` de baseline terug.
+5. De automatische nulmeting uit de README zat niet in de code. Nu is de baseline gewoon je huidige flow, die altijd meedoet als stand.
+
+Het idee — afwisselend testen in vaste blokken, scheiden per vermogensklasse, en pas een winnaar kiezen met een significantietoets — komt uit de PoC.
+
+## Ontwikkelen
+
+De macro's en de statische controles hebben tests:
+
+```bash
+uv run --group dev pytest -q
+scripts/check-config.sh   # HA check_config tegen een tijdelijke config
+```
