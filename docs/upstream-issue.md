@@ -18,7 +18,7 @@ In mijn fork heb ik het pakket herschreven zodat het op elke OpenQuatt werkt, zo
 - Het bereik is instelbaar in L/h (standaard 500–1100, stap 150). De huidige flow doet altijd mee als baseline.
 - De score komt uit de energietellers van de firmware: gemeten COP gedeeld door een referentie-COP met tijdgewogen gemiddelde kamer- en buitentemperatuur.
 - Jouw opzet blijft: blokken van 90 minuten, klassen laag/hoog rond 3,2 kW, Welford, en de winnaar pas bij 1,5·√(SE_b²+SE_k²) boven de baseline (met n ≥ 6).
-- Erbij: een proefstand, één schrijfscript dat weigert als de flowregeling niet op `Flow Setpoint` staat, comfortbewaking die de baseline terugzet, en bij `Uit` gaat de baseline altijd terug.
+- Erbij: een proefstand, één schrijfscript dat alleen een teststand zet als de flowregeling op `Flow Setpoint` staat (de baseline terugzetten lukt altijd), comfortbewaking die de baseline terugzet, blokken die ongeldig worden bij een lowflow-fout of een wegvallende meting, en bij `Uit` gaat de baseline altijd terug.
 - Tests voor de Jinja-macro's en een `check_config` tegen HA.
 
 Branch: https://github.com/Hugow1/Self-Learning-Flow-Optimization/tree/flow-setpoint-rewrite
