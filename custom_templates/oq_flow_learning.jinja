@@ -74,3 +74,116 @@
 {%- macro oq_key(klasse, flow) -%}
   {{ (klasse ~ '|' ~ (flow | float(0) | int)) | to_json }}
 {%- endmacro -%}
+
+{#-
+  Why a finished block is not used for learning, or "" when it is valid.
+  flags: {herstart, koelen, lowflow, setpoint_gewijzigd, comfort} booleans.
+  Order: the flags above, then no score, run fraction < 0.70,
+  measured flow more than 15% off the set flow.
+-#}
+{%- macro oq_invalid_reason(score, run_fraction, flow_avg, flow_set, flags) -%}
+  {%- set f = flags or {} -%}
+  {%- set ns = namespace(r='') -%}
+  {%- for k in ['herstart', 'koelen', 'lowflow', 'setpoint_gewijzigd', 'comfort'] -%}
+    {%- if not ns.r and f.get(k) -%}{%- set ns.r = k -%}{%- endif -%}
+  {%- endfor -%}
+  {%- set flow_set = flow_set | float(0) -%}
+  {%- set flow_avg = flow_avg | float(0) -%}
+  {%- if ns.r -%}
+  {%- elif not score -%}{%- set ns.r = 'te_weinig_energie' -%}
+  {%- elif (run_fraction | float(0)) < 0.70 -%}{%- set ns.r = 'te_kort_gedraaid' -%}
+  {%- elif flow_set <= 0 or (flow_avg - flow_set) | abs > 0.15 * flow_set -%}{%- set ns.r = 'flow_afwijking' -%}
+  {%- endif -%}
+  {{ ns.r | to_json }}
+{%- endmacro -%}
+
+{#- Standard error of a Welford stat, or none when n < 2. -#}
+{%- macro _se(stat) -%}
+  {%- if stat and (stat.n | int(0)) > 1 -%}
+    {{ ((stat.m2 | float(0)) / ((stat.n | int) * ((stat.n | int) - 1))) ** 0.5 }}
+  {%- else -%}none{%- endif -%}
+{%- endmacro -%}
+
+{#-
+  Best flow for a class. A step beats the baseline only when both have
+  n >= min_blocks and mean_k > mean_b + 1.5 * sqrt(SE_b^2 + SE_k^2).
+  Several winners: highest mean. Otherwise the baseline.
+-#}
+{%- macro oq_winner(stats, klasse, steps, baseline, min_blocks) -%}
+  {%- set stats = stats or {} -%}
+  {%- set baseline = baseline | float(0) | int -%}
+  {%- set min_n = min_blocks | int(6) -%}
+  {%- set b = stats.get(klasse ~ '|' ~ baseline) -%}
+  {%- set ns = namespace(best=baseline, best_mean=none) -%}
+  {%- if b and (b.n | int(0)) >= min_n -%}
+    {%- set se_b = _se(b) | float(0) -%}
+    {%- set ns.best_mean = b.mean | float(0) -%}
+    {%- for f in steps if (f | int) != baseline -%}
+      {%- set s = stats.get(klasse ~ '|' ~ (f | int)) -%}
+      {%- if s and (s.n | int(0)) >= min_n -%}
+        {%- set thr = 1.5 * ((se_b ** 2 + (_se(s) | float(0)) ** 2) ** 0.5) -%}
+        {%- set m = s.mean | float(0) -%}
+        {%- if m > (b.mean | float(0)) + thr and m > ns.best_mean -%}
+          {%- set ns.best = f | int -%}
+          {%- set ns.best_mean = m -%}
+        {%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+  {%- endif -%}
+  {{ ns.best | to_json }}
+{%- endmacro -%}
+
+{#- True when every step of a class has at least min_blocks valid blocks. -#}
+{%- macro oq_class_complete(stats, klasse, steps, min_blocks) -%}
+  {%- set stats = stats or {} -%}
+  {%- set ns = namespace(ok=(steps | length) > 0) -%}
+  {%- for f in steps -%}
+    {%- set s = stats.get(klasse ~ '|' ~ (f | int)) -%}
+    {%- if not s or (s.n | int(0)) < (min_blocks | int(6)) -%}{%- set ns.ok = false -%}{%- endif -%}
+  {%- endfor -%}
+  {{ ns.ok | to_json }}
+{%- endmacro -%}
+
+{#-
+  Flow for the next block.
+  Uit -> baseline. Winnaar toepassen -> winner.
+  Leren: steps not skipped (skip: {"800": until_ts}); while the class is
+  incomplete, or on every 4th block once it is complete, the step with the
+  lowest n (ties: candidates[rnd % len]); otherwise the winner.
+  Nothing available -> baseline.
+-#}
+{%- macro oq_next_flow(stats, klasse, steps, baseline, min_blocks, mode, block_counter, skip, now_ts, rnd) -%}
+  {%- set stats = stats or {} -%}
+  {%- set skip = skip or {} -%}
+  {%- set baseline = baseline | float(0) | int -%}
+  {%- set winner = oq_winner(stats, klasse, steps, baseline, min_blocks) | from_json -%}
+  {%- set ns = namespace(avail=[], min_n=none, cand=[]) -%}
+  {%- for f in steps -%}
+    {%- set until = skip.get((f | int) | string) -%}
+    {%- if until is none or (until | float(0)) <= (now_ts | float(0)) -%}
+      {%- set ns.avail = ns.avail + [f | int] -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {%- if mode == 'Uit' -%}
+    {%- set result = baseline -%}
+  {%- elif mode == 'Winnaar toepassen' -%}
+    {%- set result = winner -%}
+  {%- elif not ns.avail -%}
+    {%- set result = baseline -%}
+  {%- elif (oq_class_complete(stats, klasse, steps, min_blocks) | from_json) and (block_counter | int(0)) % 4 != 0 -%}
+    {%- set result = winner if winner in ns.avail else baseline -%}
+  {%- else -%}
+    {%- for f in ns.avail -%}
+      {%- set s = stats.get(klasse ~ '|' ~ f) -%}
+      {%- set n = (s.n if s else 0) | int(0) -%}
+      {%- if ns.min_n is none or n < ns.min_n -%}
+        {%- set ns.min_n = n -%}
+        {%- set ns.cand = [f] -%}
+      {%- elif n == ns.min_n -%}
+        {%- set ns.cand = ns.cand + [f] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- set result = (ns.cand | sort)[(rnd | int(0)) % (ns.cand | length)] -%}
+  {%- endif -%}
+  {{ result | to_json }}
+{%- endmacro -%}
